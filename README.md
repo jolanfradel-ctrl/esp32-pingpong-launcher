@@ -6,7 +6,7 @@
 Training launcher for table tennis balls, controlled by an ESP32 running FreeRTOS, with adjustable ball speed, a 3x3 grid of target zones and a Wi-Fi control application.
 
 <!-- TODO: add a photo or CAD render -->
-![Launcher render](docs/img/launcher.png)
+![Launcher render](launcher.png)
 
 ## Target specifications
 
