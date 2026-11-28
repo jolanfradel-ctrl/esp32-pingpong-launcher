@@ -1,7 +1,6 @@
 # Ping-Pong Ball Launcher
 
 [![CI](https://github.com/<user>/pingpong-launcher/actions/workflows/ci.yml/badge.svg)](https://github.com/<user>/pingpong-launcher/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Training launcher for table tennis balls, controlled by an ESP32 running FreeRTOS, with adjustable ball speed, a 3x3 grid of target zones and a Wi-Fi control application.
 
@@ -127,6 +126,4 @@ No performance figure is claimed until it has been measured on the bench.
 
 One branch per feature (`feat/esc-driver`, `feat/stepper-ramps`), [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `test:`, `docs:`, `ci:`), merge through pull request.
 
-## License
 
-[MIT](LICENSE)
