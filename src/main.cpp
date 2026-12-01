@@ -6,6 +6,18 @@
 #include "mqttWifi.h"
 #include "OtaManager.h"
 #include <ESP32Servo.h>
+#include <esp_task_wdt.h>
+
+
+enum CmdType { CMD_ESC, CMD_STEP };
+
+struct MotorCmd {
+  CmdType type;
+  uint8_t id;      // 1 ou 2
+  int32_t value;   // µs pour l'ESC, position pour le stepper
+};
+
+QueueHandle_t motorQueue;
 
 // ==== Type d'une ligne de la table MQTT ====
 struct MqttRoute {
@@ -23,6 +35,11 @@ volatile bool otaPending = false;
 volatile bool otaRunning = false;
 String otaUrl;
 
+volatile bool stopMotors    = false;   // demandé par l'OTA
+volatile bool motorsStopped = false;   // confirmé par TaskMotors
+
+volatile bool mqttOk = false;   // mis à jour par TaskCore0, lu par TaskMotors
+
 // ==== Objets pilotés ====
 Servo monESC1;
 Servo monESC2;
@@ -32,17 +49,13 @@ Step monStep2(Motor2_STEP_PIN, Motor2_DIR_PIN);
 
 // ==== Handlers MQTT ====
 void Handle_Esc(void* obj, const String& msg) {
-  Servo* esc = static_cast<Servo*>(obj);          // on retrouve le vrai type
-  int pwm = constrain(msg.toInt(), 1000, 2000);   // sécurité : jamais hors plage
-  esc->writeMicroseconds(pwm);
-  Serial.printf("PWM envoyé : %d\n", pwm);
+  MotorCmd c{CMD_ESC, (uint8_t)(obj == &monESC1 ? 1 : 2), (int32_t)constrain(msg.toInt(), 1000, 2000)};
+  xQueueSend(motorQueue, &c, 0);   // 0 = ne bloque jamais
 }
 
 void Handle_Step(void* obj, const String& msg) {
-  Step* stepper = static_cast<Step*>(obj);        // on retrouve le vrai type
-  int position = msg.toInt();
-  stepper->commander(position, 200);
-  Serial.printf("Commande Stepper : position=%d\n", position);
+  MotorCmd c{CMD_STEP, (uint8_t)(obj == &monStep1 ? 1 : 2), (int32_t)msg.toInt()};
+  xQueueSend(motorQueue, &c, 0);
 }
 
 void Handle_OTA(void* obj, const String& msg) {
@@ -80,12 +93,17 @@ void initMqtt() {
 
 // ==== Tâche exécutée sur le Core 0 ====
 void TaskCore0Code(void* parameter) {
+  unsigned long lastAlive = 0;
   for (;;) {
     if (!otaRunning) {
       mqttWifiLoop();
-      mqttWifiPublish("esp32/status", "alive");
+       mqttOk = mqttWifiConnected();
+      if (millis() - lastAlive >= 1000) {
+        lastAlive = millis();
+        mqttWifiPublish("esp32/status", "alive");
+      }
     }
-    vTaskDelay(pdMS_TO_TICKS(1000));
+    vTaskDelay(pdMS_TO_TICKS(10));
   }
 }
 
@@ -95,6 +113,8 @@ void TaskOta(void* parameter) {
     if (otaPending) {
       otaPending = false;
       otaRunning = true;                 // TaskCore0 arrête mqttWifiLoop()
+      stopMotors = true;
+      while (!motorsStopped) vTaskDelay(pdMS_TO_TICKS(10)); // Attention sa peut blocker ici
       vTaskDelay(pdMS_TO_TICKS(1500));   // laisse TaskCore0 finir son tour en cours
       mqttWifiStop();                    // coupe MQTT, libère la RAM
       Serial.println("[OTA] MQTT coupe, lancement...");
@@ -103,16 +123,52 @@ void TaskOta(void* parameter) {
       // Si on arrive ici = échec : on relance MQTT
       Serial.println("[OTA] Echec, relance MQTT...");
       initMqtt();
+      stopMotors = false;
+      motorsStopped = false;
       otaRunning = false;                // TaskCore0 reprend mqttWifiLoop()
     }
     vTaskDelay(pdMS_TO_TICKS(200));
   }
 }
 
-// ==== Tâche exécutée sur le Core 1 ====
-void TaskCore1Code(void* parameter) {
+void TaskMotors(void*) {
+  esp_task_wdt_add(NULL);
+  MotorCmd c;
+  unsigned long lastOk = millis();
+  bool failsafe = false;
+
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(200));
+    esp_task_wdt_reset();
+    if (stopMotors) {
+      if (!motorsStopped) {
+        monESC1.writeMicroseconds(1000);
+        monESC2.writeMicroseconds(1000);
+        xQueueReset(motorQueue);
+        // arrêter les steppers ici
+        motorsStopped = true;
+      }
+      vTaskDelay(pdMS_TO_TICKS(10));
+      continue;
+    }
+    if (mqttOk) {
+      lastOk = millis();
+      failsafe = false;
+    } else if (!failsafe && millis() - lastOk > 2000) {
+      monESC1.writeMicroseconds(1000);
+      monESC2.writeMicroseconds(1000);
+      xQueueReset(motorQueue);
+      failsafe = true;
+      Serial.println("[FAILSAFE] connexion perdue, ESC a 1000");
+    }
+
+    // --- Commandes normales ---
+    while (xQueueReceive(motorQueue, &c, pdMS_TO_TICKS(10)) == pdTRUE) {
+      if (failsafe) continue;   // ignore tant que la connexion n'est pas revenue
+      Serial.printf("[Core %d] %s %d = %ld\n", xPortGetCoreID(),
+      c.type == CMD_ESC ? "ESC" : "STEP", c.id, (long)c.value);
+      if (c.type == CMD_ESC) (c.id == 1 ? monESC1 : monESC2).writeMicroseconds(c.value);
+      else                   (c.id == 1 ? monStep1 : monStep2).commander(c.value, 200);
+    }
   }
 }
 
@@ -140,6 +196,8 @@ void setup() {
   monESC1.writeMicroseconds(1000);
   monESC2.writeMicroseconds(1000);
 
+  motorQueue = xQueueCreate(16, sizeof(MotorCmd));
+
   // Wi-Fi + MQTT
   connectWiFi();
   initMqtt();
@@ -153,7 +211,7 @@ void setup() {
   delay(500);
 
   //Tache sur coeur 1 pour le reste (Control moteur en temps réel) 
-  xTaskCreatePinnedToCore(TaskCore1Code, "TaskCore1", 10000, NULL, 1, &TaskCore1, 1);
+  xTaskCreatePinnedToCore(TaskMotors, "TaskMotors", 10000, NULL, 3, &TaskCore1, 1);
 
   printf("Tâches créées sur les cores 0 et 1.\n");
   printf("temps = %lu ms\n", millis());
