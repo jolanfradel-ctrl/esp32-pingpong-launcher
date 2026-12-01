@@ -72,7 +72,10 @@ void onMqttMessage(const char* topic, const byte* payload, unsigned int length) 
 
 // ==== Init MQTT (réutilisée après un OTA raté) ====
 void initMqtt() {
-  mqttWifiInit(mqtt_server, 8883, mqtt_user, mqtt_pass, "esp32/cmd", "esp32/ota", onMqttMessage);
+  constexpr size_t N = sizeof(routes) / sizeof(routes[0]);
+  static const char* topics[N];   // static : le pointeur doit rester valide
+  for (size_t i = 0; i < N; i++) topics[i] = routes[i].topic;
+  mqttWifiInit(mqtt_server, 8883, mqtt_user, mqtt_pass, topics, N, onMqttMessage);
 }
 
 // ==== Tâche exécutée sur le Core 0 ====
@@ -143,10 +146,14 @@ void setup() {
 
   delay(1500);  // laisse les ESC s'armer
 
+  //Tache sur coeur 0 MQTT + OTA + WIFI 
   xTaskCreatePinnedToCore(TaskCore0Code, "TaskCore0", 10000, NULL, 1, &TaskCore0, 0);
+  xTaskCreatePinnedToCore(TaskOta, "TaskOta", 16384, NULL, 1, NULL, 0);
+
   delay(500);
+
+  //Tache sur coeur 1 pour le reste (Control moteur en temps réel) 
   xTaskCreatePinnedToCore(TaskCore1Code, "TaskCore1", 10000, NULL, 1, &TaskCore1, 1);
-  xTaskCreatePinnedToCore(TaskOta, "TaskOta", 16384, NULL, 1, NULL, 1);
 
   printf("Tâches créées sur les cores 0 et 1.\n");
   printf("temps = %lu ms\n", millis());

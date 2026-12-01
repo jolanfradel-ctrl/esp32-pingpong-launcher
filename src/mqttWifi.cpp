@@ -6,20 +6,14 @@
 static WiFiClientSecure wifiClient;
 static PubSubClient     mqttClient(wifiClient);
 
-static const char* _ssid;
-static const char* _password;
-static const char* _mqttUser;
-static const char* _mqttPass;
-static const char* _subTopic;
-static const char* _subTopicOTA;
+static const char*          _mqttUser = nullptr;
+static const char*          _mqttPass = nullptr;
+static const char* const*   _topics   = nullptr;
+static size_t               _nTopics  = 0;
 
-
-static String       _clientId;
-
-static unsigned long _lastAttempt = 0;
-static const unsigned long _retryInterval = 5000;
-
-
+static String               _clientId;
+static unsigned long        _lastAttempt = 0;
+static const unsigned long  _retryInterval = 5000;
 
 static bool connectMqtt() {
     if (mqttClient.connected()) return true;
@@ -38,10 +32,9 @@ static bool connectMqtt() {
 
     if (ok) {
         Serial.println("OK");
-        mqttClient.subscribe(_subTopic);
-        mqttClient.subscribe(_subTopicOTA);
-        mqttClient.subscribe("esp32/esc1");
-
+        for (size_t i = 0; i < _nTopics; i++) {
+            mqttClient.subscribe(_topics[i]);
+        }
     } else {
         Serial.print("ECHEC, rc=");
         Serial.println(mqttClient.state());
@@ -49,17 +42,17 @@ static bool connectMqtt() {
     return ok;
 }
 
-void mqttWifiInit(
-                   const char* mqttServer, uint16_t mqttPort,
-                   const char* mqttUser, const char* mqttPass,
-                   const char* subTopic, const char* subTopicOTA, MqttMessageCallback callback) {
-    
+void mqttWifiInit(const char* mqttServer, uint16_t mqttPort,
+                  const char* mqttUser, const char* mqttPass,
+                  const char* const* topics, size_t nTopics,
+                  MqttMessageCallback callback) {
+
     _mqttUser = mqttUser;
     _mqttPass = mqttPass;
-    _subTopic = subTopic;
-    _subTopicOTA = subTopicOTA;
+    _topics   = topics;
+    _nTopics  = nTopics;
 
-    wifiClient.setInsecure(); // pas de verif certificat (a remplacer par setCACert en prod)
+    wifiClient.setInsecure();  // à remplacer par setCACert en prod
     mqttClient.setServer(mqttServer, mqttPort);
     mqttClient.setBufferSize(1024);
     mqttClient.setCallback(callback);
@@ -68,13 +61,10 @@ void mqttWifiInit(
 }
 
 void mqttWifiLoop() {
-   
-
     if (!mqttClient.connected()) {
         connectMqtt();
         return;
     }
-
     mqttClient.loop();
 }
 
@@ -88,6 +78,6 @@ bool mqttWifiConnected() {
 }
 
 void mqttWifiStop() {
-    mqttClient.disconnect();   // le PubSubClient (nom à adapter)
-    wifiClient.stop();   // le WiFiClientSecure utilisé par MQTT (nom à adapter)
+    mqttClient.disconnect();
+    wifiClient.stop();
 }

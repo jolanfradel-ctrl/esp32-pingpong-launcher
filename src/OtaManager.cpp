@@ -9,7 +9,6 @@ bool otaUpdateFromUrl(const String& url) {
         Serial.println("[OTA] Pas de Wi-Fi, annulation.");
         return false;
     }
-
     Serial.print("[OTA] Telechargement depuis : ");
     Serial.println(url);
     Serial.printf("[OTA] RAM libre: %u | RSSI: %d dBm\n", ESP.getFreeHeap(), WiFi.RSSI());
