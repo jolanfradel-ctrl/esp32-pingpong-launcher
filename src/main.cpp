@@ -10,6 +10,8 @@
 
 
 enum CmdType { CMD_ESC, CMD_STEP };
+enum Vitesse { VIT_MIN, VIT_MIDDLE, VIT_MAX };
+enum Effet   { EFFET_NEUTRE, EFFET_TOPSPIN, EFFET_BACKSPIN };
 
 struct MotorCmd {
   CmdType type;
@@ -18,6 +20,33 @@ struct MotorCmd {
 };
 
 QueueHandle_t motorQueue;
+
+struct ShotCmd {
+  uint8_t zone;      // 1 à 9
+  Vitesse vitesse;
+  Effet   effet;
+};
+
+QueueHandle_t shotQueue;
+
+struct ShotParams {
+  int32_t pan;    // orientation (position stepper)
+  int32_t tilt;   // inclinaison (position stepper)
+  int16_t esc1;   // µs
+  int16_t esc2;   // µs
+};
+
+const ShotParams tableTir[] = TABLE_TIR;
+static_assert(sizeof(tableTir) / sizeof(tableTir[0]) == 81, "TABLE_TIR doit contenir 81 lignes");
+
+const ShotParams& chercherTir(const ShotCmd& s) {
+  return tableTir[((s.zone - 1) * 3 + s.vitesse) * 3 + s.effet];
+}
+
+
+
+static const char* NOMS_VITESSE[] = { "min", "middle", "max" };
+static const char* NOMS_EFFET[]   = { "neutre", "topspin", "backspin" };
 
 // ==== Type d'une ligne de la table MQTT ====
 struct MqttRoute {
@@ -62,6 +91,44 @@ void Handle_OTA(void* obj, const String& msg) {
   (void)obj;          // inutilisé, évite un warning
   otaUrl = msg;
   otaPending = true;  // le flag en dernier, une fois l'URL écrite
+}
+
+// Format attendu : "zone,vitesse,effet"  ex : "5,max,topspin"
+void Handle_Shot(void* obj, const String& msg) {
+  (void)obj;
+
+  int p1 = msg.indexOf(',');
+  int p2 = msg.indexOf(',', p1 + 1);
+  if (p1 < 0 || p2 < 0) {
+    Serial.printf("[SHOT] format invalide : %s\n", msg.c_str());
+    return;
+  }
+
+  int zone = msg.substring(0, p1).toInt();
+  String vit = msg.substring(p1 + 1, p2);  vit.trim(); vit.toLowerCase();
+  String eff = msg.substring(p2 + 1);      eff.trim(); eff.toLowerCase();
+
+  ShotCmd s;
+
+  if (zone < 1 || zone > 9) {
+    Serial.printf("[SHOT] zone invalide : %d\n", zone);
+    return;
+  }
+  s.zone = (uint8_t)zone;
+
+  if      (vit == "min")    s.vitesse = VIT_MIN;
+  else if (vit == "middle") s.vitesse = VIT_MIDDLE;
+  else if (vit == "max")    s.vitesse = VIT_MAX;
+  else { Serial.printf("[SHOT] vitesse invalide : %s\n", vit.c_str()); return; }
+
+  if      (eff == "neutre")   s.effet = EFFET_NEUTRE;
+  else if (eff == "topspin")  s.effet = EFFET_TOPSPIN;
+  else if (eff == "backspin") s.effet = EFFET_BACKSPIN;
+  else { Serial.printf("[SHOT] effet invalide : %s\n", eff.c_str()); return; }
+
+  if (xQueueSend(shotQueue, &s, 0) != pdTRUE) {
+    Serial.println("[SHOT] file pleine, commande ignoree");
+  }
 }
 
 // ==== Table de routage (définie dans config.h) ====
@@ -172,6 +239,18 @@ void TaskMotors(void*) {
   }
 }
 
+void TaskPlanner(void*) {
+  ShotCmd s;
+  for (;;) {
+    if (xQueueReceive(shotQueue, &s, portMAX_DELAY) == pdTRUE) {
+      const ShotParams& p = chercherTir(s);
+      Serial.printf("[Core %d] TIR zone=%d vitesse=%s effet=%s -> pan=%ld tilt=%ld esc1=%d esc2=%d\n",
+              xPortGetCoreID(), s.zone, NOMS_VITESSE[s.vitesse], NOMS_EFFET[s.effet],
+              (long)p.pan, (long)p.tilt, p.esc1, p.esc2);
+    }
+  }
+}
+
 void connectWiFi() {
   Serial.print("Connexion au Wi-Fi");
   WiFi.begin(ssid, password);
@@ -190,13 +269,15 @@ void setup() {
   Serial.begin(115200);
   vTaskDelay(pdMS_TO_TICKS(1000));
 
-  // Moteurs à l'arrêt AVANT tout le reste
-  monESC1.attach(PIN_ESC1, 1000, 2000);
   monESC2.attach(PIN_ESC2, 1000, 2000);
-  monESC1.writeMicroseconds(1000);
   monESC2.writeMicroseconds(1000);
 
+  int ch = monESC1.attach(PIN_ESC1, 1000, 2000);
+  Serial.printf("attach = %d\n", ch);   // 0 = échec
+  delay(1500);
+
   motorQueue = xQueueCreate(16, sizeof(MotorCmd));
+  shotQueue  = xQueueCreate(4,  sizeof(ShotCmd));
 
   // Wi-Fi + MQTT
   connectWiFi();
@@ -205,13 +286,15 @@ void setup() {
   delay(1500);  // laisse les ESC s'armer
 
   //Tache sur coeur 0 MQTT + OTA + WIFI 
-  xTaskCreatePinnedToCore(TaskCore0Code, "TaskCore0", 10000, NULL, 1, &TaskCore0, 0);
+  xTaskCreatePinnedToCore(TaskCore0Code, "TaskCore0", 10000, NULL, 2, &TaskCore0, 0);
   xTaskCreatePinnedToCore(TaskOta, "TaskOta", 16384, NULL, 1, NULL, 0);
 
   delay(500);
 
   //Tache sur coeur 1 pour le reste (Control moteur en temps réel) 
   xTaskCreatePinnedToCore(TaskMotors, "TaskMotors", 10000, NULL, 3, &TaskCore1, 1);
+  xTaskCreatePinnedToCore(TaskPlanner, "TaskPlanner", 4096, NULL, 2, NULL, 1);
+
 
   printf("Tâches créées sur les cores 0 et 1.\n");
   printf("temps = %lu ms\n", millis());
