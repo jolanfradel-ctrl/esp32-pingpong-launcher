@@ -76,6 +76,8 @@ Servo monESC2;
 Step monStep1(Motor1_STEP_PIN, Motor1_DIR_PIN);
 Step monStep2(Motor2_STEP_PIN, Motor2_DIR_PIN);
 
+
+
 // ==== Handlers MQTT ====
 void Handle_Esc(void* obj, const String& msg) {
   MotorCmd c{CMD_ESC, (uint8_t)(obj == &monESC1 ? 1 : 2), (int32_t)constrain(msg.toInt(), 1000, 2000)};
@@ -276,6 +278,12 @@ void setup() {
   Serial.printf("attach = %d\n", ch);   // 0 = échec
   delay(1500);
 
+  // --- Steppers : init + homing ---
+  monStep1.begin();
+  monStep2.begin();
+  if (!monStep1.initialiser(PIN_FC1, LOW, 5000)) Serial.println("[HOMING] step1 echec");
+  if (!monStep2.initialiser(PIN_FC2, LOW, 5000)) Serial.println("[HOMING] step2 echec");
+
   motorQueue = xQueueCreate(16, sizeof(MotorCmd));
   shotQueue  = xQueueCreate(4,  sizeof(ShotCmd));
 
@@ -285,21 +293,19 @@ void setup() {
 
   delay(1500);  // laisse les ESC s'armer
 
-  //Tache sur coeur 0 MQTT + OTA + WIFI 
   xTaskCreatePinnedToCore(TaskCore0Code, "TaskCore0", 10000, NULL, 2, &TaskCore0, 0);
   xTaskCreatePinnedToCore(TaskOta, "TaskOta", 16384, NULL, 1, NULL, 0);
 
   delay(500);
 
-  //Tache sur coeur 1 pour le reste (Control moteur en temps réel) 
   xTaskCreatePinnedToCore(TaskMotors, "TaskMotors", 10000, NULL, 3, &TaskCore1, 1);
   xTaskCreatePinnedToCore(TaskPlanner, "TaskPlanner", 4096, NULL, 2, NULL, 1);
-
 
   printf("Tâches créées sur les cores 0 et 1.\n");
   printf("temps = %lu ms\n", millis());
   printf("version firmware = %s\n", FIRMWARE_VERSION);
 }
+  
 
 void loop() {
   // Tout est géré par les tâches

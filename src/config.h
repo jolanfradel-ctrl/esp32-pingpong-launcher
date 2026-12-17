@@ -24,6 +24,9 @@
 #define PIN_ESC1 22
 #define PIN_ESC2 23
 
+#define PIN_FC1 22
+#define PIN_FC2 23
+
 #define Motor1_STEP_PIN 32
 #define Motor1_DIR_PIN  33
 #define Motor2_STEP_PIN 25
